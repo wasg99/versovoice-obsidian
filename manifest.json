@@ -1,0 +1,10 @@
+{
+  "id": "versovoice",
+  "name": "Versovoice",
+  "version": "1.0.0",
+  "minAppVersion": "1.4.0",
+  "description": "Turn the work already in your vault into LinkedIn posts. Sensitive files are filtered on this machine and never leave it.",
+  "author": "Verso Labs",
+  "authorUrl": "https://versovoice.com",
+  "isDesktopOnly": false
+}
