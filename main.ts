@@ -190,6 +190,11 @@ export default class VersoPlugin extends Plugin {
     files: () => this.app.vault.getMarkdownFiles(),
     file: (path) => this.app.vault.getMarkdownFiles().find((f) => f.path === path),
     read: (file) => this.app.vault.cachedRead(file),
+    // Obsidian does not index dot files, so this one is read through the adapter.
+    versoignore: async () => {
+      const { adapter } = this.app.vault;
+      return (await adapter.exists(".versoignore")) ? adapter.read(".versoignore") : undefined;
+    },
     rules: () => scopeRules(this.settings),
     sent: () => this.sentNotes(),
     save: () => this.saveSettings(),

@@ -310,6 +310,8 @@ const SECRET_PATTERNS: ReadonlyArray<{ what: string; re: RegExp }> = [
   { what: "a live Stripe key", re: /\b[sr]k_live_[0-9A-Za-z]{16,}\b/g },
   { what: "an Anthropic API key", re: /\bsk-ant-[A-Za-z0-9_-]{20,}/g },
   { what: "an OpenAI-style API key", re: /\bsk-[A-Za-z0-9]{32,}\b/g },
+  // The newer shapes carry "-" and "_", which the line above does not allow.
+  { what: "an OpenAI-style API key", re: /\bsk-(?:proj|svcacct|admin|or-v1)-[A-Za-z0-9_-]{20,}/g },
   { what: "a GitHub token", re: /\bgh[pousr]_[A-Za-z0-9]{36,}\b/g },
   { what: "a Slack token", re: /\bxox[abprs]-[A-Za-z0-9-]{10,}/g },
   { what: "a Google API key", re: /\bAIza[0-9A-Za-z_-]{35}\b/g },
@@ -337,7 +339,9 @@ const SECRET_PATTERNS: ReadonlyArray<{ what: string; re: RegExp }> = [
  * `api_key =` in front means those are never even measured.
  */
 const LABELLED_VALUE =
-  /\b(?:api[_-]?keys?|apikey|secret(?:[_-]?key)?|access[_-]?token|auth[_-]?token|token|passwords?|passwd|pwd|client[_-]?secret|private[_-]?key)\b\s*[:=]\s*["']?([A-Za-z0-9+/_=-]{20,})["']?/gi;
+  // Not `\b` in front: it does not match after "_", so DB_PASSWORD was missed.
+  // The quote after the label is the closing one of a JSON key.
+  /(?<![A-Za-z0-9])(?:api[_-]?keys?|apikey|secret(?:[_-]?access)?(?:[_-]?key)?|access[_-]?token|auth[_-]?token|token|passwords?|passwd|pwd|client[_-]?secret|private[_-]?key)\b["']?\s*[:=]\s*["']?([A-Za-z0-9+/_=-]{20,})["']?/gi;
 
 /**
  * Bits of information per character. Uniform hex scores 4.0, uniform base64
@@ -573,7 +577,8 @@ export function optedOut(text: string): boolean {
   return block.split(/\r?\n/).some((line) => VERSO_OPTOUT_LINE.test(line));
 }
 
-function ignoredByVersoignore(path: string, versoignore: string): boolean {
+/** Whether the vault's own `.versoignore` keeps this path out. */
+export function ignoredByVersoignore(path: string, versoignore: string): boolean {
   // `ignore` is the reference gitignore matcher, already in the tree, and it
   // refuses an absolute or leading-slash path by throwing rather than by
   // returning false, so the path is normalised before it is handed over.

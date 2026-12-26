@@ -10,6 +10,9 @@
     "obsidian-plugin"
   ],
   "license": "MIT",
+  "dependencies": {
+    "ignore": "^5.3.2"
+  },
   "devDependencies": {
     "esbuild": "^0.25.0",
     "obsidian": "latest",

@@ -1,4 +1,4 @@
-import { inScope, type SkipRule, shareable } from "./classify";
+import { ignoredByVersoignore, inScope, type SkipRule, shareable } from "./classify";
 
 import { partName, partRef, splitNote } from "./reader";
 
@@ -133,6 +133,8 @@ export interface Plan<F> {
   alreadySent: number;
   /** Notes Verso knows that are not in this vault now. */
   missing: string[];
+  /** Notes Verso knows that `.versoignore` now keeps out, so Verso forgets them. */
+  excluded: string[];
 }
 
 export interface VaultFile {
@@ -145,6 +147,12 @@ export interface VaultHost<F extends VaultFile> {
   files(): F[] | Promise<F[]>;
   file(path: string): F | undefined | Promise<F | undefined>;
   read(file: F): Promise<string>;
+  /**
+   * The vault's own exclusion list, `.versoignore`, or undefined when it has none.
+   * One that is there but cannot be read throws: sending the notes it excludes
+   * would be worse than not sending.
+   */
+  versoignore(): Promise<string | undefined>;
   /** The folder rules, as the server knows them. */
   rules(): string[];
   /** What Verso already holds, by note. Changed in place, then `save`d. */
@@ -207,7 +215,7 @@ export class VaultSender<F extends VaultFile> {
     const file = await this.host.file(path);
     if (!file || file.stat.size > MAX_FILE_BYTES) return null;
     const text = await this.host.read(file);
-    const { verdict, text: mayGo } = shareable({ path, text });
+    const { verdict, text: mayGo } = shareable({ path, text, versoignore: await this.host.versoignore() });
     return verdict.allow ? (splitNote(mayGo)[part] ?? null) : null;
   }
 
@@ -220,7 +228,8 @@ export class VaultSender<F extends VaultFile> {
    */
   async plan(): Promise<Plan<F>> {
     const rules = this.host.rules();
-    const plan: Plan<F> = { send: [], held: [], partly: [], tooBig: 0, deferred: 0, alreadySent: 0, missing: [] };
+    const plan: Plan<F> = { send: [], held: [], partly: [], tooBig: 0, deferred: 0, alreadySent: 0, missing: [], excluded: [] };
+    const versoignore = await this.host.versoignore();
     const sent = this.host.sent();
     // Verso drops what it held from a folder now kept out, so a folder ticked
     // again later has to be sent again.
@@ -229,6 +238,8 @@ export class VaultSender<F extends VaultFile> {
     const files = await this.host.files();
     const here = new Set(files.map((file) => file.path));
     plan.missing = Object.keys(sent).filter((path) => !here.has(path));
+    const keptOut = (path: string) => versoignore !== undefined && ignoredByVersoignore(path, versoignore);
+    plan.excluded = Object.keys(sent).filter((path) => here.has(path) && keptOut(path));
 
     // Newest first, so a vault over the cap sends the work they did this month
     // rather than whatever happens to sort first.
@@ -239,6 +250,10 @@ export class VaultSender<F extends VaultFile> {
     for (const file of candidates) {
       if (file.stat.size > MAX_FILE_BYTES || file.path.length > MAX_PATH_CHARS) {
         plan.tooBig++;
+        continue;
+      }
+      if (keptOut(file.path)) {
+        plan.held.push({ path: file.path, rule: "versoignore" });
         continue;
       }
       // Before the cap, and before reading it: a note Verso already has at
@@ -254,7 +269,7 @@ export class VaultSender<F extends VaultFile> {
 
       const text = await this.host.read(file);
       // The gate, running on this machine. What it refuses never travels.
-      const { verdict, cut } = shareable({ path: file.path, text });
+      const { verdict, cut } = shareable({ path: file.path, text, versoignore });
       if (!verdict.allow) {
         plan.held.push({ path: file.path, rule: verdict.rule });
         continue;
@@ -271,7 +286,8 @@ export class VaultSender<F extends VaultFile> {
    */
   async send(say: (message: string) => void = () => {}): Promise<number> {
     const plan = await this.plan();
-    await this.sendGone(this.thrownAway(plan.missing).flatMap((path) => this.partNames(path, 0)));
+    const forget = [...this.thrownAway(plan.missing), ...plan.excluded];
+    await this.sendGone(forget.flatMap((path) => this.partNames(path, 0)));
     const leftOut = { tooLarge: plan.tooBig, heldBack: plan.held.length };
 
     if (plan.send.length === 0) {
@@ -292,8 +308,9 @@ export class VaultSender<F extends VaultFile> {
     // The note each part belongs to, and how many of its parts are still to land.
     const noteOf = new Map<string, string>();
     const waiting = new Map<string, { parts: number; left: number }>();
+    const versoignore = await this.host.versoignore();
     for (const file of plan.send) {
-      const now = shareable({ path: file.path, text: await this.host.read(file) });
+      const now = shareable({ path: file.path, text: await this.host.read(file), versoignore });
       // Changed since the plan was made, and no longer allowed.
       if (!now.verdict.allow) continue;
       const parts = splitNote(now.text);

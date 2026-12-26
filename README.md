@@ -70,7 +70,7 @@ keep its word.
   same code Verso's server runs on arrival. Read it: it is the whole safety rule, in
   one file.
 - A note with `verso: ignore` in its frontmatter is never sent. A `.versoignore` file
-  works like `.gitignore`.
+  at the top of the vault works like `.gitignore`, and a note you add to it later leaves Verso.
 - A long note is read in parts, all of it. Only a file over 25MB is skipped.
 - A big vault is sent 2000 notes at a time, newest first, so one press cannot eat your
   whole month's allowance. Press again for the rest. Notes that have not changed since
