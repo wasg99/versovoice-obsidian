@@ -474,7 +474,21 @@ const NOT_A_SPEAKER = new Set([
   "solution", "source", "status", "step", "summary", "tags", "then", "tip",
   "title", "todo", "update", "usage", "usually", "warning", "what", "when",
   "why", "workaround",
+  // The headings of a plan, a review or a content card, each of which held one
+  // of the owner's own notes back (25 December 2026). Only words nobody is called.
+  "after", "angle", "before", "broke", "built", "catch", "change", "changes",
+  "comment", "cost", "demo", "device", "done", "entry", "evidence", "exit",
+  "fail", "failed", "files", "headline", "high", "hook", "length", "licence",
+  "license", "low", "medium", "money", "must-fix", "next", "not", "pass",
+  "photo", "photos", "proposal", "renewals", "right", "rollback", "save",
+  "size", "sources", "spend", "sub", "verdict", "voice", "work", "wrong",
+  // And the lines every entry of a work log starts with, repeated all year.
+  "file", "format", "paused", "planned", "project", "qa", "related", "story",
+  "time",
 ]);
+
+/** Lines of writing a conversation is looked for within: people answer each other close together. */
+const EXCHANGE_LINES = 40;
 
 /** `From:` / `To:` / `Subject:` at the head of a line: a forwarded email. */
 const EMAIL_HEADER = /^(from|to|cc|bcc|sent|subject|reply-to)\s*:\s*\S/gim;
@@ -484,7 +498,7 @@ const EMAIL_HEADER = /^(from|to|cc|bcc|sent|subject|reply-to)\s*:\s*\S/gim;
  * capitalised words, then a colon and something said.
  */
 const SPEAKER_LINE =
-  /^[\s>*-]*(?:\[?\d{1,2}:\d{2}(?::\d{2})?\]?\s*)?([A-Z][\p{L}'’.-]*(?:\s+[A-Z][\p{L}'’.-]*){0,2})\s*:\s+\S/gmu;
+  /^[\s>*-]*(?:\[?\d{1,2}:\d{2}(?::\d{2})?\]?\s*)?([A-Z][\p{L}'’.-]*(?:\s+[A-Z][\p{L}'’.-]*){0,2})\s*:\s+\S/u;
 
 function thirdPartyVerdict(text: string): Verdict {
   EMAIL_HEADER.lastIndex = 0;
@@ -503,20 +517,31 @@ function thirdPartyVerdict(text: string): Verdict {
     };
   }
 
-  SPEAKER_LINE.lastIndex = 0;
-  const counts = new Map<string, number>();
-  let labelled = 0;
-  for (const m of text.matchAll(SPEAKER_LINE)) {
-    const label = m[1]!.trim();
-    if (NOT_A_SPEAKER.has(label.toLowerCase())) continue;
-    counts.set(label, (counts.get(label) ?? 0) + 1);
-    labelled += 1;
-  }
-
   // Repetition is the signal, not the count. A glossary has thirty labels used
-  // once each; a conversation has two or three used over and over.
-  const repeated = Array.from(counts.values()).filter((n) => n >= 2).length;
-  if (labelled >= 5 && repeated >= 2) {
+  // once each; a conversation has two or three used over and over, and close
+  // together: a year of notes that says "Claude:" in March and again in June is
+  // not one.
+  const said: string[] = [];
+  const near = new Map<string, number>();
+  let labelled = 0;
+  let talking = false;
+  const count = (label: string | undefined, by: 1 | -1) => {
+    if (!label) return;
+    labelled += by;
+    near.set(label, (near.get(label) ?? 0) + by);
+  };
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    const label = SPEAKER_LINE.exec(line)?.[1]?.trim() ?? "";
+    said.push(NOT_A_SPEAKER.has(label.toLowerCase()) ? "" : label);
+    count(said.at(-1), 1);
+    count(said.at(-1 - EXCHANGE_LINES), -1);
+    if (labelled >= 5 && Array.from(near.values()).filter((n) => n >= 2).length >= 2) {
+      talking = true;
+      break;
+    }
+  }
+  if (talking) {
     return {
       allow: false,
       rule: "third-party-voices",
@@ -531,22 +556,28 @@ function thirdPartyVerdict(text: string): Verdict {
 
 /* ------------------------------------------------------------- overrides */
 
-/** `verso: ignore` (or `false`, or `off`) in an Obsidian YAML frontmatter block. */
-const FRONTMATTER_OPTOUT =
-  /^---\r?\n(?:[\s\S]*?\r?\n)?verso\s*:\s*(?:ignore|false|off|no|never)\s*\r?$/im;
+/** One line inside a frontmatter block reading `verso: ignore` (or `false`,
+ * `off`, `no`, `never`). Checked per LINE, never as one `/m` regex over the
+ * whole block: `/m`'s `^` anchor retries from every line start, and a lazy
+ * `[\s\S]*?` scanning forward from each one looking for "verso:" is
+ * O(lines x block length) when the block holds many lines - same class as
+ * the tag-shaped DoS tag-scan.ts's header comment measures, just YAML-line
+ * shaped rather than HTML-tag shaped. Splitting first bounds every check to
+ * one line, which is what actually removes the risk. */
+const VERSO_OPTOUT_LINE = /^verso\s*:\s*(?:ignore|false|off|no|never)\s*$/i;
 
-function optedOut(text: string): boolean {
+export function optedOut(text: string): boolean {
   if (!text.startsWith("---")) return false;
   const end = text.indexOf("\n---", 3);
   const block = end === -1 ? text.slice(0, 2000) : text.slice(0, end + 4);
-  return FRONTMATTER_OPTOUT.test(block);
+  return block.split(/\r?\n/).some((line) => VERSO_OPTOUT_LINE.test(line));
 }
 
 function ignoredByVersoignore(path: string, versoignore: string): boolean {
   // `ignore` is the reference gitignore matcher, already in the tree, and it
   // refuses an absolute or leading-slash path by throwing rather than by
   // returning false, so the path is normalised before it is handed over.
-  const relative = path.replace(/\\/g, "/").replace(/^\.?\/+/, "");
+  const relative = normalisePath(path);
   if (!relative) return false;
   return ignore().add(versoignore).ignores(relative);
 }
@@ -606,4 +637,65 @@ export function classifyFile(file: FileCandidate): Verdict {
   if (!name.allow) return name;
 
   return thirdPartyVerdict(text);
+}
+
+/* ------------------------------------------------------------ long notes */
+
+/** About 8,000 words. A diary or a log, where one line says nothing about the rest. */
+const LONG_NOTE_CHARS = 50_000;
+
+const HELD_WHY: Partial<Record<SkipRule, string>> = {
+  secret: "it holds a key or a password",
+  "classification-marker": "it is marked confidential",
+  "third-party-voices": "it reads like other people's words",
+};
+
+/** A note cut at its headings. A "#" inside a code block is not one. */
+function sectionsOf(text: string): string[] {
+  const sections: string[][] = [[]];
+  let fence = "";
+  for (const line of text.split("\n")) {
+    const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1] ?? "";
+    if (mark && !fence) fence = mark;
+    else if (mark.startsWith(fence)) fence = "";
+    if (!fence && !mark && /^#{1,3}\s/.test(line)) sections.push([]);
+    sections.at(-1)!.push(line);
+  }
+  return sections.map((lines) => lines.join("\n"));
+}
+
+/**
+ * The words of a note that may leave the machine, or the verdict that keeps all
+ * of it here.
+ *
+ * One password in a month of diary held back the month: on the owner's own
+ * vault (25 December 2026) four such notes were 64% of the words. So a LONG
+ * note loses only the sections that are refused, and says where they were, so
+ * Verso can tell somebody that a part was kept back instead of missing it.
+ *
+ * What is left is judged again as a whole and must pass like any other note. A
+ * short note is still held whole, and so is a long one stamped at the top: that
+ * stamp speaks for all of it.
+ */
+export function shareable(file: FileCandidate): { verdict: Verdict; text: string; cut: number } {
+  const verdict = classifyFile(file);
+  if (verdict.allow || file.text.length < LONG_NOTE_CHARS || !HELD_WHY[verdict.rule]) {
+    return { verdict, text: file.text, cut: 0 };
+  }
+  let cut = 0;
+  const kept: string[] = [];
+  for (const [n, section] of sectionsOf(file.text).entries()) {
+    // Only its words are in question here. The path was judged with the whole note.
+    const own = classifyFile({ path: "section.md", text: section });
+    if (own.allow || !HELD_WHY[own.rule]) {
+      kept.push(section);
+      continue;
+    }
+    if (n <= 1 && own.rule === "classification-marker") return { verdict, text: file.text, cut: 0 };
+    cut++;
+    kept.push(`[One section of this note was kept on the owner's computer, because ${HELD_WHY[own.rule]}.]\n`);
+  }
+  const text = kept.join("\n");
+  const rest = classifyFile({ ...file, text });
+  return rest.allow ? { verdict: rest, text, cut } : { verdict, text: file.text, cut: 0 };
 }
